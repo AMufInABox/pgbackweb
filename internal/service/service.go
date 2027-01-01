@@ -32,7 +32,7 @@ func New(
 	env config.Env, dbgen *dbgen.Queries,
 	cr *cron.Cron, ints *integration.Integration,
 ) (*Service, error) {
-	webhooksService := webhooks.New(dbgen)
+	webhooksService := webhooks.New(env, dbgen)
 	authService := auth.New(env, dbgen)
 	oidcService, err := oidc.New(env, dbgen)
 	if err != nil {

@@ -1,120 +1,137 @@
-FROM golang:1.25-trixie AS golang
-FROM debian:trixie
-LABEL org.opencontainers.image.source="https://github.com/eduardolat/pgbackweb"
-# Declare ARG to make it available in the RUN commands
-ARG TARGETPLATFORM
-RUN echo "Building for ${TARGETPLATFORM}"
-RUN if [ "${TARGETPLATFORM}" != "linux/amd64" ] && [ "${TARGETPLATFORM}" != "linux/arm64" ]; then \
-        echo "Unsupported architecture: ${TARGETPLATFORM}" && \
-        exit 1; \
-    fi
+##################
+# TOOLS (DEBIAN) #
+##################
 
-WORKDIR /app
-ENV DEBIAN_FRONTEND="noninteractive"
-ENV GOBIN="/usr/local/go/bin"
-ENV PATH="$PATH:/usr/local/go/bin"
+# Use golang (debian) as the base image
+FROM golang:1.27.4-trixie AS tools
 
-# Install golang from docker image
-COPY --from=golang /usr/local/go /usr/local/go
+# Install node.js
+COPY --from=node:26.14.0-trixie-slim /usr/local /usr/local
+
+# Install golangci-lint
+COPY --from=golangci/golangci-lint:v2.15.0 /usr/bin/golangci-lint /usr/local/bin/golangci-lint
+
+# Install sqlc
+COPY --from=sqlc/sqlc:1.31.1 /workspace/sqlc /usr/local/bin/sqlc
+
+# Install goose
+COPY --from=ghcr.io/pressly/goose:v3.30.2 /usr/local/bin/goose /usr/local/bin/goose
+
+# Install vdl
+COPY --from=varavel/vdl:0.5.0 /usr/local/bin/vdl /usr/local/bin/vdl
+
+# Install task - Change to the official image when it's released
+# https://github.com/go-task/task/issues/1801
+COPY --from=ghcr.io/varavelio/container-tools/task:3.55.0 /usr/local/bin/task /usr/local/bin/task
+
+# Build time variables
+ARG TARGETPLATFORM=unknown \
+    DEBIAN_FRONTEND=noninteractive
+
+# Environment variables
+ENV \
+    CGO_ENABLED=0 \
+    PIP_BREAK_SYSTEM_PACKAGES=1 \
+    TZ=Etc/UTC
 
 # Install system dependencies and prepare system
 RUN set -e && \
-    # Create a temp dir for downloads
-    mkdir /tmp/downloads && cd /tmp/downloads && \
-    
     # Add PostgreSQL APT repository
     # https://www.postgresql.org/download/linux/debian/
-    apt update && apt install -y postgresql-common && \
+    apt-get update -qq && apt-get install -yqq --no-install-recommends postgresql-common ca-certificates && \
     /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y && \
-    
     # Install APT packages
-    apt update && apt install -y \
-        wget unzip tzdata git npm \
-        postgresql-client-13 postgresql-client-14 \
-        postgresql-client-15 postgresql-client-16 \
-        postgresql-client-17 postgresql-client-18 && \
-    
-    # Install NodeJS
-    apt install -y npm && \
-    npm install -g n@latest && \
-    n 22.19.0 && \
-
-    # Install downloadable binaries
-    if [ "${TARGETPLATFORM}" = "linux/arm64" ]; then \
-        echo "Downloading arm64 binaries" && \
-        # Install task
-        wget --no-verbose https://github.com/go-task/task/releases/download/v3.45.4/task_linux_arm64.tar.gz && \
-        tar -xzf task_linux_arm64.tar.gz && \
-        mv ./task /usr/local/bin/task && \
-        # Install goose
-        wget --no-verbose https://github.com/pressly/goose/releases/download/v3.25.0/goose_linux_arm64 && \
-        mv ./goose_linux_arm64 /usr/local/bin/goose && \
-        # Install sqlc
-        wget --no-verbose https://github.com/sqlc-dev/sqlc/releases/download/v1.30.0/sqlc_1.30.0_linux_arm64.tar.gz && \
-        tar -xzf sqlc_1.30.0_linux_arm64.tar.gz && \
-        mv ./sqlc /usr/local/bin/sqlc && \
-        # Install golangci-lint
-        wget --no-verbose https://github.com/golangci/golangci-lint/releases/download/v2.5.0/golangci-lint-2.5.0-linux-arm64.tar.gz && \
-        tar -xzf golangci-lint-2.5.0-linux-arm64.tar.gz && \
-        mv ./golangci-lint-2.5.0-linux-arm64/golangci-lint /usr/local/bin/golangci-lint; \
-    else \
-        echo "Downloading amd64 binaries" && \
-        # Install task
-        wget --no-verbose https://github.com/go-task/task/releases/download/v3.45.4/task_linux_amd64.tar.gz && \
-        tar -xzf task_linux_amd64.tar.gz && \
-        mv ./task /usr/local/bin/task && \
-        # Install goose
-        wget --no-verbose https://github.com/pressly/goose/releases/download/v3.25.0/goose_linux_x86_64 && \
-        mv ./goose_linux_x86_64 /usr/local/bin/goose && \
-        # Install sqlc
-        wget --no-verbose https://github.com/sqlc-dev/sqlc/releases/download/v1.30.0/sqlc_1.30.0_linux_amd64.tar.gz && \
-        tar -xzf sqlc_1.30.0_linux_amd64.tar.gz && \
-        mv ./sqlc /usr/local/bin/sqlc && \
-        # Install golangci-lint
-        wget --no-verbose https://github.com/golangci/golangci-lint/releases/download/v2.5.0/golangci-lint-2.5.0-linux-amd64.tar.gz && \
-        tar -xzf golangci-lint-2.5.0-linux-amd64.tar.gz && \
-        mv ./golangci-lint-2.5.0-linux-amd64/golangci-lint /usr/local/bin/golangci-lint; \
-    fi && \
-
-    # Make downloaded binaries executable
-    chmod +x /usr/local/bin/* && \
-
-    # Default git config
-    # https://github.com/golangci/golangci-lint/issues/4033
-    git config --global --add safe.directory '*' && \
-
-    # Clean up downloads and APT cache
-    mkdir -p /app && cd /app && rm -rf /tmp/downloads && \
+    apt-get update -qq && apt-get install -yqq --no-install-recommends \
+    tzdata wget unzip curl \
+    git zip p7zip-full tree ripgrep jq yq \
+    dnsutils iputils-ping iproute2 netcat-openbsd procps \
+    python3 python3-pip \
+    # Install PostgreSQL clients
+    postgresql-client-13 postgresql-client-14 \
+    postgresql-client-15 postgresql-client-16 \
+    postgresql-client-17 postgresql-client-18 \
+    postgresql-client-19 && \
     rm -rf /var/lib/apt/lists/* && \
-
-    # Create backups dir
+    # Git config
+    git config --global --add safe.directory '*' && \
+    # Create backups directory
     mkdir /backups && \
     chmod 777 /backups
 
-##############
-# START HERE #
-##############
+WORKDIR /workspaces/pgbackweb
+
+################
+# DEVCONTAINER #
+################
+
+FROM tools AS devcontainer
+
+CMD ["sleep", "infinity"]
+
+###########
+# BUILDER #
+###########
+
+FROM tools AS builder
 
 # Copy and install node dependencies
-COPY package.json .
-COPY package-lock.json .
-RUN npm install
+COPY package.json package-lock.json ./
+RUN npm ci
 
 # Copy and install go dependencies
-COPY go.mod .
-COPY go.sum .
+COPY go.mod go.sum ./
 RUN go mod download
 
-# Copy the rest of the files
+# Copy the rest of the files and build
 COPY . .
+RUN task build
 
-# Build the app
+#######################
+# PRODUCTION (DEBIAN) #
+#######################
+
+FROM debian:trixie-slim AS production
+
+# Build time variables
+ARG DEBIAN_FRONTEND=noninteractive
+
+# Environment variables
+ENV TZ=Etc/UTC
+
+# Install system dependencies and prepare system
 RUN set -e && \
-    task fixperms && \
-    task build && \
-    cp ./dist/change-password /usr/local/bin/change-password && \
-    chmod +x /usr/local/bin/change-password
+    # Add PostgreSQL APT repository
+    # https://www.postgresql.org/download/linux/debian/
+    apt-get update -qq && apt-get install -yqq --no-install-recommends postgresql-common ca-certificates && \
+    /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y && \
+    # Install APT packages
+    apt-get update -qq && apt-get install -yqq --no-install-recommends \
+    wget unzip tzdata curl iputils-ping \
+    # Install PostgreSQL clients
+    postgresql-client-13 postgresql-client-14 \
+    postgresql-client-15 postgresql-client-16 \
+    postgresql-client-17 postgresql-client-18 \
+    postgresql-client-19 && \
+    rm -rf /var/lib/apt/lists/* && \
+    # Create group and user
+    groupadd -g 65532 nonroot && \
+    useradd -u 65532 -g nonroot -m -s /bin/sh nonroot && \
+    # Create backups directory
+    mkdir -p /backups && \
+    chown -R nonroot:nonroot /backups
 
-# Run the app
+WORKDIR /home/nonroot
+
+COPY --from=builder --chown=nonroot:nonroot /workspaces/pgbackweb/dist/app /usr/local/bin/pgbackweb
+COPY --from=builder --chown=nonroot:nonroot /workspaces/pgbackweb/dist/change-password /usr/local/bin/change-password
+
+# Migrations run on every container start (see entrypoint script).
+COPY --from=tools /usr/local/bin/goose /usr/local/bin/goose
+COPY internal/database/migrations /usr/local/share/pgbackweb/migrations
+COPY --chmod=755 scripts/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+
+USER nonroot
+
 EXPOSE 8085
-CMD ["task", "servem"]
+
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
